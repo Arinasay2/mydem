@@ -1,0 +1,206 @@
+import sys
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget,
+    QVBoxLayout, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QComboBox,
+    QTableWidget, QTableWidgetItem,
+    QMessageBox, QDialog
+)
+from db_connection import get_db_connection
+
+# окно входа
+class LoginWindow(QDialog):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Вход")
+        self.setFixedSize(250, 120)
+
+        layout = QVBoxLayout()
+        self.user = QLineEdit(placeholderText="Имя")
+        self.passw = QLineEdit(placeholderText="Пароль", echoMode=QLineEdit.Password)
+        btn = QPushButton("Войти", clicked=self.login)
+
+        layout.addWidget(self.user)
+        layout.addWidget(self.passw)
+        layout.addWidget(btn)
+        self.setLayout(layout)
+
+    def login(self):
+        # проверка пользователя в базе
+        conn = get_db_connection()
+        if conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM users WHERE username = %s AND password = %s",
+                          (self.user.text(), self.passw.text()))
+            if cursor.fetchone():
+                self.accept()  # вход есть
+            else:
+                QMessageBox.warning(self, "Ошибка", "Неверные данные")
+            cursor.close()
+            conn.close()
+
+# главное окно программы
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Кассир")
+        self.resize(900, 500)
+
+        self.cart = {}  # корзина
+
+        # основа
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QHBoxLayout(central)
+
+        # левая часть - товары
+        left = QVBoxLayout()
+        self.search = QLineEdit(textChanged=self.load_data)
+        self.category = QComboBox()
+        self.category.addItem("Все")
+        self.category.currentTextChanged.connect(self.load_data)
+        self.table = QTableWidget(columnCount=4)
+        self.table.setHorizontalHeaderLabels(["ID", "Название", "Категория", "Цена"])
+        self.table.cellDoubleClicked.connect(self.add_to_cart)
+
+        left.addWidget(QLabel("Поиск:"))
+        left.addWidget(self.search)
+        left.addWidget(QLabel("Категория:"))
+        left.addWidget(self.category)
+        left.addWidget(self.table)
+
+        # правая часть - корзина
+        right = QVBoxLayout()
+        self.cart_table = QTableWidget(columnCount=4)
+        self.cart_table.setHorizontalHeaderLabels(["ID", "Название", "Кол-во", "Сумма"])
+        self.total = QLabel("Итого: 0 руб.")
+        self.clear_btn = QPushButton("Очистить", clicked=self.clear_cart)
+        self.order_btn = QPushButton("Заказать", clicked=self.create_order)
+
+        right.addWidget(self.cart_table)
+        right.addWidget(self.total)
+        right.addWidget(self.clear_btn)
+        right.addWidget(self.order_btn)
+
+        layout.addLayout(left, 3)
+        layout.addLayout(right, 1)
+
+        self.load_categories()
+        self.load_data()
+
+    def load_categories(self):
+        # загрузка категорий из БД
+        conn = get_db_connection()
+        if conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT category FROM menu_items GROUP BY category")
+            for row in cursor.fetchall():
+                self.category.addItem(row[0])
+            cursor.close()
+            conn.close()
+
+    def load_data(self):
+        # загрузка товаров с фильтрами
+        conn = get_db_connection()
+        if conn:
+            cursor = conn.cursor()
+            query = "SELECT id, name, category, price FROM menu_items"
+            params = []
+
+            if self.category.currentText() != "Все":
+                query += " WHERE category = %s"
+                params.append(self.category.currentText())
+
+            if self.search.text():
+                query += " WHERE " if "WHERE" not in query else " AND "
+                query += "name LIKE %s"
+                params.append(f"%{self.search.text()}%")
+
+            cursor.execute(query, params)
+            self.table.setRowCount(0)
+            for i, row in enumerate(cursor.fetchall()):
+                self.table.insertRow(i)
+                for j, val in enumerate(row):
+                    self.table.setItem(i, j, QTableWidgetItem(str(val)))
+            cursor.close()
+            conn.close()
+
+    def add_to_cart(self, row, col):
+        # добавление товара в корзину
+        id_item = self.table.item(row, 0).text()
+        name = self.table.item(row, 1).text()
+        price = float(self.table.item(row, 3).text())
+
+        if id_item in self.cart:
+            self.cart[id_item][2] += 1
+        else:
+            self.cart[id_item] = [name, price, 1]
+        self.update_cart()
+
+    def update_cart(self):
+        # обновление корзины
+        self.cart_table.setRowCount(0)
+        total = 0
+
+        for i, (id_item, data) in enumerate(self.cart.items()):
+            name, price, qty = data
+            sum_price = price * qty
+            total += sum_price
+
+            self.cart_table.insertRow(i)
+            items = [id_item, name, str(qty), f"{sum_price:.2f}"]
+            for j, val in enumerate(items):
+                self.cart_table.setItem(i, j, QTableWidgetItem(val))
+
+        self.total.setText(f"Итого: {total:.2f} руб.")
+
+    def clear_cart(self):
+        self.cart.clear()
+        self.update_cart()
+
+    def create_order(self):
+        # создание заказа
+        if QMessageBox.question(self, "Подтверждение", "Создать заказ?") == QMessageBox.Yes:
+            QMessageBox.information(self, "Успех", "Заказ создан!")
+            self.clear_cart()
+
+# запуск программы
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+
+    # Создаем окно авторизации
+    login = LoginWindow()
+
+    if login.exec() == QDialog.Accepted:
+        #авторизация - успешна, создаем и показываем главное окно
+        window = MainWindow()
+        window.show()
+        sys.exit(app.exec())
+    else:
+        #авторизация - не прошла, завершаем программу
+        sys.exit(0)
+
+
+
+
+import mysql.connector
+from mysql.connector import Error
+
+def get_db_connection():
+
+    try:
+        connection = mysql.connector.connect(
+            host="localhost",
+            user="root",
+            password="qwer",
+            database="chill_coffee",
+            port=3307,
+        )
+
+        if connection.is_connected():
+            print("Успешное подключение к БД")
+            return connection
+
+    except Error as e:
+        print(f"Ошибка подключения к MySQL: {e}")
+        return None
